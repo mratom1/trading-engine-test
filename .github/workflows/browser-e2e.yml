@@ -1,0 +1,46 @@
+name: Browser end-to-end validation
+on:
+  push:
+    paths: ['.github/workflows/browser-e2e.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --all-targets
+      - run: rustup target add wasm32-unknown-unknown && cargo build --release --lib --target wasm32-unknown-unknown
+      - run: cp target/wasm32-unknown-unknown/release/trading_engine.wasm web/
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - name: Browser checks
+        run: |
+          mkdir -p evidence
+          python3 -m http.server 8765 --directory web > evidence/server.log 2>&1 &
+          node --input-type=module <<'JS'
+          import { chromium } from 'playwright';
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          const browser=await chromium.launch({headless:true});
+          const report={};
+          async function check(name,fn){try{await fn();report[name]={pass:true};}catch(e){report[name]={pass:false,error:String(e)};}console.log(name,JSON.stringify(report[name]));}
+          const page=await browser.newPage({viewport:{width:390,height:844}});
+          page.on('pageerror',e=>console.log('PAGE ERROR',e.message));
+          await page.goto('http://127.0.0.1:8765/');
+          await check('mobile layout and initial UI',async()=>{assert.equal(await page.locator('h1').textContent(),'Market Radar');assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);});
+          await check('browser WASM initialization',async()=>{const result=await page.evaluate(async()=>{const w=(await WebAssembly.instantiate(await (await fetch('./trading_engine.wasm')).arrayBuffer(),{})).instance.exports;const id=w.radar_add(0.01);return [id,w.radar_push(id,0,100,101,99,100,10),w.radar_push(id,1800000,100,101,99,100,10),w.radar_push(id,900000,100,101,99,100,10)]});assert.deepEqual(result,[0,0,-2,0]);});
+          await check('real exchange REST and browser CORS',async()=>{const data=await page.evaluate(async()=>{const r=await fetch('https://fapi.binance.com/fapi/v1/exchangeInfo',{signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error('HTTP '+r.status);return (await r.json()).symbols.filter(s=>s.status==='TRADING'&&s.contractType==='PERPETUAL'&&s.quoteAsset==='USDT').length});assert.ok(data>0);report.livePairCount=data;});
+          await check('real exchange WebSocket',async()=>{const data=await page.evaluate(()=>new Promise((resolve,reject)=>{const w=new WebSocket('wss://fstream.binance.com/stream?streams=btcusdt@kline_15m');const t=setTimeout(()=>{w.close();reject(Error('No market event within 25s'));},25000);w.onmessage=e=>{clearTimeout(t);w.close();resolve(JSON.parse(e.data).data.k.s)};w.onerror=()=>{clearTimeout(t);reject(Error('WebSocket connection failed'))}}));assert.equal(data,'BTCUSDT');});
+          await check('actual start button and live pair warmup',async()=>{await page.locator('#start').click();await page.waitForFunction(()=>Number(document.querySelector('#total').textContent)>0,{},{timeout:45000});await page.waitForFunction(()=>Number(document.querySelector('#ready').textContent)>0,{},{timeout:600000});assert.ok(await page.locator('#pairs .row').count()>0);await page.locator('#search').fill('BTCUSDT');assert.ok(await page.locator('#pairs').innerText().then(s=>s.includes('BTCUSDT')));await page.locator('#stop').click();assert.equal(await page.locator('#connection').textContent(),'Stopped');});
+          await page.screenshot({path:'evidence/mobile.png',fullPage:true});
+          await browser.close();
+          fs.writeFileSync('evidence/report.json',JSON.stringify(report,null,2));
+          if(Object.values(report).some(v=>v?.pass===false))process.exitCode=1;
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-evidence
+          path: evidence/
