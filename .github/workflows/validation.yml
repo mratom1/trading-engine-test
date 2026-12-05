@@ -1,0 +1,82 @@
+name: Broad baseline validation
+on:
+  push:
+    paths: ['.github/workflows/validation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --all-targets && cargo build --release
+      - name: Historical validation
+        run: |
+          mkdir -p validation
+          python3 - <<'PY'
+          import csv,io,zipfile,urllib.request,concurrent.futures,subprocess,json,collections,statistics,datetime,calendar,pathlib
+          pairs={'BTCUSDT':0.1,'ETHUSDT':0.01,'SOLUSDT':0.01,'BNBUSDT':0.01,'XRPUSDT':0.0001,'ADAUSDT':0.0001,'DOGEUSDT':0.00001,'LINKUSDT':0.001,'AVAXUSDT':0.001,'DOTUSDT':0.001,'LTCUSDT':0.01,'TRXUSDT':0.00001}
+          months=[(y,m) for y in (2024,2025) for m in range(1,13)]
+          root=pathlib.Path('validation')
+          def run(item):
+              symbol,tick=item
+              try:
+                  path=root/(symbol+'.csv')
+                  total=0
+                  with path.open('w') as f:
+                      writer=csv.writer(f);writer.writerow(['time','open','high','low','close','volume'])
+                      for y,m in months:
+                          month=f'{y}-{m:02d}'
+                          url=f'https://data.binance.vision/data/futures/um/monthly/klines/{symbol}/15m/{symbol}-15m-{month}.zip'
+                          with urllib.request.urlopen(url,timeout=45) as response:
+                              z=zipfile.ZipFile(io.BytesIO(response.read()))
+                          rows=[r[:6] for r in csv.reader(io.TextIOWrapper(z.open(z.namelist()[0]))) if r and r[0].isdigit()]
+                          if len(rows)!=calendar.monthrange(y,m)[1]*96: raise ValueError(f'{month}: candle count {len(rows)}')
+                          expected=int(datetime.datetime(y,m,1,tzinfo=datetime.timezone.utc).timestamp()*1000)
+                          if any(int(r[0])!=expected+i*900000 for i,r in enumerate(rows)): raise ValueError(f'{month}: timestamp gap')
+                          writer.writerows(rows);total+=len(rows)
+                  out=root/(symbol+'-records.csv')
+                  with out.open('w') as f, (root/(symbol+'-status.txt')).open('w') as e:
+                      subprocess.run(['target/release/trading_engine',str(path),'900000',str(tick)],stdout=f,stderr=e,check=True)
+                  path.unlink()
+                  groups={}
+                  for r in csv.DictReader(out.open()):
+                      year=datetime.datetime.fromtimestamp(int(r['signal_time'])/1000,datetime.timezone.utc).year
+                      groups.setdefault(year,[]).append(r)
+                  result={'pair':symbol,'candles':total,'years':{}}
+                  for y in (2024,2025):
+                      rows=groups.get(y,[])
+                      counts=collections.Counter(r['outcome'] for r in rows)
+                      rs=[]
+                      for r in rows:
+                          if not r['simulated_net_return']: continue
+                          entry=float(r['entry']);stop=float(r['stop'])
+                          risk=(abs(entry-stop)+(entry+stop)*0.0008)/entry
+                          rs.append(float(r['simulated_net_return'])/risk)
+                      positive=sum(x for x in rs if x>0);negative=-sum(x for x in rs if x<0)
+                      result['years'][y]={'outcomes':dict(counts),'resolved':len(rs),'net_R':sum(rs),'expectancy_R':statistics.mean(rs) if rs else None,'profit_factor':positive/negative if negative else None,'gross_positive_R':positive,'gross_negative_R':negative}
+                  return result
+              except Exception as e:
+                  return {'pair':symbol,'error':str(e)}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              reports=list(pool.map(run,pairs.items()))
+          valid=[r for r in reports if 'error' not in r]
+          # 2025 includes previously inspected Q1; explicitly not a pristine holdout.
+          summary={}
+          for y in (2024,2025):
+              g=[r['years'][y] for r in valid]
+              n=sum(r['resolved'] for r in g);net=sum(r['net_R'] for r in g)
+              pos=sum(r['gross_positive_R'] for r in g);neg=sum(r['gross_negative_R'] for r in g)
+              summary[y]={'resolved':n,'net_R':net,'expectancy_R':net/n if n else None,'profit_factor':pos/neg if neg else None}
+          report={'pairs':reports,'aggregate':summary,'coverage':len(valid),'production_ready':False,'limitations':['assumed historical tick sizes','funding omitted','OHLC fill ambiguity','no portfolio sizing or drawdown','not pristine holdout','fixed handpicked universe; survivorship bias possible']}
+          (root/'report.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          if len(valid)!=len(pairs): raise SystemExit('Incomplete data coverage')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: broad-validation
+          path: validation/
