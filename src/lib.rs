@@ -81,3 +81,5 @@ impl Radar {
 mod browser;
 
 pub mod analysis;
+
+pub mod profile;
