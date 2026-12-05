@@ -1,7 +1,7 @@
 name: Browser end-to-end validation
 on:
   push:
-    paths: ['.github/workflows/browser-e2e.yml']
+    paths: ['.github/workflows/browser-e2e.yml','web/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,9 +31,9 @@ jobs:
           await page.goto('http://127.0.0.1:8765/');
           await check('mobile layout and initial UI',async()=>{assert.equal(await page.locator('h1').textContent(),'Market Radar');assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);});
           await check('browser WASM initialization',async()=>{const result=await page.evaluate(async()=>{const w=(await WebAssembly.instantiate(await (await fetch('./trading_engine.wasm')).arrayBuffer(),{})).instance.exports;const id=w.radar_add(0.01);return [id,w.radar_push(id,0,100,101,99,100,10),w.radar_push(id,1800000,100,101,99,100,10),w.radar_push(id,900000,100,101,99,100,10)]});assert.deepEqual(result,[0,0,-2,0]);});
-          await check('real exchange REST and browser CORS',async()=>{const data=await page.evaluate(async()=>{const r=await fetch('https://fapi.binance.com/fapi/v1/exchangeInfo',{signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error('HTTP '+r.status);return (await r.json()).symbols.filter(s=>s.status==='TRADING'&&s.contractType==='PERPETUAL'&&s.quoteAsset==='USDT').length});assert.ok(data>0);report.livePairCount=data;});
-          await check('real exchange WebSocket',async()=>{const data=await page.evaluate(()=>new Promise((resolve,reject)=>{const w=new WebSocket('wss://fstream.binance.com/stream?streams=btcusdt@kline_15m');const t=setTimeout(()=>{w.close();reject(Error('No market event within 25s'));},25000);w.onmessage=e=>{clearTimeout(t);w.close();resolve(JSON.parse(e.data).data.k.s)};w.onerror=()=>{clearTimeout(t);reject(Error('WebSocket connection failed'))}}));assert.equal(data,'BTCUSDT');});
-          await check('actual start button and live pair warmup',async()=>{await page.locator('#start').click();await page.waitForFunction(()=>Number(document.querySelector('#total').textContent)>0,{},{timeout:45000});await page.waitForFunction(()=>Number(document.querySelector('#ready').textContent)>0,{},{timeout:600000});assert.ok(await page.locator('#pairs .row').count()>0);await page.locator('#search').fill('BTCUSDT');assert.ok(await page.locator('#pairs').innerText().then(s=>s.includes('BTCUSDT')));await page.locator('#stop').click();assert.equal(await page.locator('#connection').textContent(),'Stopped');});
+          await check('real exchange REST and browser CORS',async()=>{const data=await page.evaluate(async()=>{const r=await fetch('https://www.okx.com/api/v5/public/instruments?instType=SWAP',{signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error('HTTP '+r.status);return (await r.json()).data.filter(s=>s.state==='live'&&s.settleCcy==='USDT'&&s.ctType==='linear').length});assert.ok(data>0);report.livePairCount=data;});
+          await check('real exchange WebSocket',async()=>{const data=await page.evaluate(()=>new Promise((resolve,reject)=>{const w=new WebSocket('wss://ws.okx.com:8443/ws/v5/business');const t=setTimeout(()=>{w.close();reject(Error('No market event within 25s'));},25000);w.onopen=()=>w.send(JSON.stringify({op:'subscribe',args:[{channel:'candle15m',instId:'BTC-USDT-SWAP'}]}));w.onmessage=e=>{const j=JSON.parse(e.data);if(!j.data?.length)return;clearTimeout(t);w.close();resolve(j.arg.instId)};w.onerror=()=>{clearTimeout(t);reject(Error('WebSocket connection failed'))}}));assert.equal(data,'BTC-USDT-SWAP');});
+          await check('actual start button and live pair warmup',async()=>{await page.locator('#start').click();await page.waitForFunction(()=>Number(document.querySelector('#total').textContent)>0,{},{timeout:45000});await page.waitForFunction(()=>Number(document.querySelector('#ready').textContent)>0,{},{timeout:600000});assert.ok(await page.locator('#pairs .row').count()>0);await page.locator('#search').fill('BTC-USDT-SWAP');assert.ok(await page.locator('#pairs').innerText().then(s=>s.includes('BTC-USDT-SWAP')));await page.locator('#stop').click();assert.equal(await page.locator('#connection').textContent(),'Stopped');});
           await page.screenshot({path:'evidence/mobile.png',fullPage:true});
           await browser.close();
           fs.writeFileSync('evidence/report.json',JSON.stringify(report,null,2));
