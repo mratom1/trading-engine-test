@@ -72,3 +72,6 @@ impl Radar {
  #[test] fn expiry_not_loss(){let mut p=active();p.push(bar(240,105.,106.,104.,105.)).unwrap();assert_eq!(p.records[0].outcome,Outcome::Expired);assert!(p.records[0].net_return.is_none());}
  #[test] fn priority_restored(){let mut r=Radar::default();r.add("A".into(),cfg()).unwrap();r.add("B".into(),cfg()).unwrap();r.pairs.insert("B".into(),active());assert_eq!(r.ranking(),vec!["B","A"]);r.push("B",bar(60,100.,101.,97.,98.)).unwrap();assert_eq!(r.ranking(),vec!["A","B"]);}
 }
+
+#[cfg(target_arch = "wasm32")]
+mod browser;
