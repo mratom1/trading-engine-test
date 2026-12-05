@@ -57,7 +57,9 @@ impl Pair {
 }
 #[derive(Default)] pub struct Radar { pairs:BTreeMap<String,Pair>, order:Vec<String> }
 impl Radar {
- pub fn add(&mut self,name:String,cfg:Config)->Result<(),Error>{if self.pairs.contains_key(&name){return Err(Error::DuplicatePair);} let p=Pair::new(cfg)?;self.order.push(name.clone()); self.pairs.insert(name,p);Ok(())}
+ pub fn add(&mut self,name:String,cfg:Config)->Result<(),Error>{self.add_pair(name,Pair::new(cfg)?)}
+ pub fn add_research(&mut self,name:String,cfg:Config)->Result<(),Error>{self.add_pair(name,Pair::new_research(cfg)?)}
+ fn add_pair(&mut self,name:String,p:Pair)->Result<(),Error>{if self.pairs.contains_key(&name){return Err(Error::DuplicatePair);}self.order.push(name.clone()); self.pairs.insert(name,p);Ok(())}
  pub fn push(&mut self,name:&str,b:Bar)->Result<(),Error>{self.pairs.get_mut(name).ok_or(Error::UnknownPair)?.push(b)}
  pub fn pair(&self,name:&str)->Option<&Pair>{self.pairs.get(name)}
  pub fn ranking(&self)->Vec<&str>{let mut names:Vec<_>=self.order.iter().map(String::as_str).collect(); names.sort_by_key(|n|{let p=&self.pairs[*n]; (p.signal().is_none(),std::cmp::Reverse(p.signal().map_or(0,|s|s.time)))});names}
@@ -71,6 +73,7 @@ impl Radar {
  #[test] fn entry_and_tp(){let mut p=active();p.push(bar(60,101.,103.,99.,102.)).unwrap();assert!(p.entered());p.push(bar(120,102.,109.,101.,108.)).unwrap();assert_eq!(p.records[0].outcome,Outcome::Tp);assert!(p.signal().is_none());}
  #[test] fn ambiguous_bar(){let mut p=active();p.push(bar(60,101.,103.,99.,102.)).unwrap();p.push(bar(120,102.,109.,97.,100.)).unwrap();assert_eq!(p.records[0].outcome,Outcome::Unknown);assert!(p.records[0].net_return.is_none());}
  #[test] fn expiry_not_loss(){let mut p=active();p.push(bar(240,105.,106.,104.,105.)).unwrap();assert_eq!(p.records[0].outcome,Outcome::Expired);assert!(p.records[0].net_return.is_none());}
+ #[test] fn radar_research_is_independent(){let mut r=Radar::default();r.add_research("A".into(),cfg()).unwrap();r.add("B".into(),cfg()).unwrap();assert!(r.pair("A").unwrap().alternative);assert!(!r.pair("B").unwrap().alternative);r.push("A",bar(0,100.,101.,99.,100.)).unwrap();assert!(r.pair("B").unwrap().bars.is_empty());}
  #[test] fn priority_restored(){let mut r=Radar::default();r.add("A".into(),cfg()).unwrap();r.add("B".into(),cfg()).unwrap();r.pairs.insert("B".into(),active());assert_eq!(r.ranking(),vec!["B","A"]);r.push("B",bar(60,100.,101.,97.,98.)).unwrap();assert_eq!(r.ranking(),vec!["A","B"]);}
 }
 
