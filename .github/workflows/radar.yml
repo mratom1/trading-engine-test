@@ -1,0 +1,37 @@
+name: Live Radar build
+on:
+  push:
+    paths: ['web/**','src/browser.rs','src/lib.rs','.github/workflows/radar.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --all-targets
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo build --release --lib --target wasm32-unknown-unknown
+      - run: cp target/wasm32-unknown-unknown/release/trading_engine.wasm web/
+      - name: Verify browser ABI
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const {instance}=await WebAssembly.instantiate(fs.readFileSync('web/trading_engine.wasm'),{});
+          const w=instance.exports,id=w.radar_add(0.01);
+          assert.equal(id,0);
+          assert.equal(w.radar_push(id,0,100,101,99,100,10),0);
+          assert.equal(w.radar_push(id,1800000,100,101,99,100,10),-2);
+          assert.equal(w.radar_push(id,900000,100,101,99,100,10),0);
+          assert.ok(Number.isNaN(w.radar_signal(id,0)));
+          assert.equal(w.radar_record_count(id),0);
+          const script=fs.readFileSync('web/index.html','utf8').split('<script>')[1].split('</script>')[0];
+          new Function(script);
+          console.log('WASM ABI and JS syntax passed');
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: live-radar
+          path: web/
