@@ -29,9 +29,10 @@ fn candidate(h:&VecDeque<Bar>,c:Config)->Option<Signal> {
  targets.sort_by(|a,b| if long {a.total_cmp(b)} else {b.total_cmp(a)}); let tp=round(*targets.first()?,c.tick,!long); let r=rr(c,side,e,sl,tp);
  if tp<=0. || !r.is_finite() || r<2. {return None;} Some(Signal{time:b.time,side,entry:e,stop:sl,target:tp,rr:r})
 }
-#[derive(Debug)] pub struct Pair { cfg:Config, bars:VecDeque<Bar>, active:Option<Active>, pub records:Vec<Record>, stale:bool }
+#[derive(Debug)] pub struct Pair { alternative:bool, cfg:Config, bars:VecDeque<Bar>, active:Option<Active>, pub records:Vec<Record>, stale:bool }
 impl Pair {
- pub fn new(cfg:Config)->Result<Self,Error> { if !cfg.valid(){return Err(Error::InvalidConfig);} Ok(Self{cfg,bars:VecDeque::new(),active:None,records:Vec::new(),stale:false}) }
+ pub fn new(cfg:Config)->Result<Self,Error> { if !cfg.valid(){return Err(Error::InvalidConfig);} Ok(Self{alternative:false,cfg,bars:VecDeque::new(),active:None,records:Vec::new(),stale:false}) }
+ pub fn new_research(cfg:Config)->Result<Self,Error>{let mut p=Self::new(cfg)?;p.alternative=true;Ok(p)}
  pub fn signal(&self)->Option<Signal>{self.active.map(|a|a.signal)}
  pub fn is_stale(&self)->bool{self.stale}
  pub fn entered(&self)->bool{self.active.and_then(|a|a.entered).is_some()}
@@ -51,7 +52,7 @@ impl Pair {
    }
   }
   let was_active=self.active.is_some(); let closed_here=self.records.last().map_or(false,|r|r.closed==b.time); self.bars.push_back(b); if self.bars.len()>512{self.bars.pop_front();}
-  if !was_active && !closed_here {if let Some(s)=candidate(&self.bars,self.cfg){self.active=Some(Active{signal:s,entered:None});}} Ok(())
+  if !was_active && !closed_here {if let Some(s)=if self.alternative {analysis::analyze(self.bars.make_contiguous(),self.cfg).ok().map(|e|e.signal)} else {candidate(&self.bars,self.cfg)}{self.active=Some(Active{signal:s,entered:None});}} Ok(())
  }
 }
 #[derive(Default)] pub struct Radar { pairs:BTreeMap<String,Pair>, order:Vec<String> }
@@ -75,3 +76,5 @@ impl Radar {
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+
+pub mod analysis;
